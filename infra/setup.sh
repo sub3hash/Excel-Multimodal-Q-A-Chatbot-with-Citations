@@ -49,7 +49,9 @@ echo "== 5. BigQuery core dataset + tables (uses your gcloud ADC; needs: pip ins
 PYTHONPATH=src GOOGLE_CLOUD_PROJECT="$PROJECT_ID" BQ_LOCATION="$BQ_LOCATION" BQ_DATASET_PREFIX="$PREFIX" \
   python3 -m excelrag.cli bootstrap
 
-COMMON_ENV="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION},BQ_LOCATION=${BQ_LOCATION},BQ_DATASET_PREFIX=${PREFIX},RAW_BUCKET=${RAW_BUCKET},ASSET_BUCKET=${ASSET_BUCKET}"
+# Vertex endpoint: Gemini 4 and gemini-embedding-2 are served on global/us/eu, not single regions.
+VERTEX_LOCATION="${VERTEX_LOCATION:-global}"
+COMMON_ENV="GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${VERTEX_LOCATION},LLM_MODEL=${LLM_MODEL:-gemini-4-hydrogen},BQ_LOCATION=${BQ_LOCATION},BQ_DATASET_PREFIX=${PREFIX},RAW_BUCKET=${RAW_BUCKET},ASSET_BUCKET=${ASSET_BUCKET}"
 
 echo "== 6. Ingestion worker (private; only Pub/Sub can call it)"
 gcloud run deploy "${PREFIX}-worker" --image="$IMAGE" --region="$REGION" --service-account="$SA_WORKER" \

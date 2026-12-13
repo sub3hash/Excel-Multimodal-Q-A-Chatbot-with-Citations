@@ -101,7 +101,7 @@ class Container:
     def llm(self) -> LLM:
         """Text + vision model for planning and answering."""
         from excelrag.adapters.gcp_vertex import GeminiLLM
-        return GeminiLLM(self._genai, self.s.llm_model, self.s.llm_seed)
+        return GeminiLLM(self._genai, self.s.llm_model, self.s.llm_seed, self.s.llm_thinking_level)
 
     @cached_property
     def embedder(self) -> Embedder:
@@ -110,7 +110,8 @@ class Container:
             from excelrag.adapters.memory import HashingEmbedder
             return HashingEmbedder()
         from excelrag.adapters.gcp_vertex import VertexEmbedder
-        return VertexEmbedder(self._genai, self.s.embedding_model, self.s.embedding_dim)
+        return VertexEmbedder(self._genai, self.s.embedding_model, self.s.embedding_dim,
+                              self.s.embed_query_prefix, self.s.embed_doc_prefix)
 
     @cached_property
     def describer(self) -> ImageDescriber:
@@ -119,7 +120,8 @@ class Container:
             from excelrag.adapters.memory import StaticImageDescriber
             return StaticImageDescriber()
         from excelrag.adapters.gcp_vertex import GeminiImageDescriber, GeminiLLM
-        return GeminiImageDescriber(GeminiLLM(self._genai, self.s.vision_model, self.s.llm_seed))
+        return GeminiImageDescriber(GeminiLLM(self._genai, self.s.vision_model, self.s.llm_seed,
+                                              self.s.llm_thinking_level))
 
     # ----- application services -----
 

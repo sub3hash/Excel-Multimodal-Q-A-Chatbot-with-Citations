@@ -50,7 +50,7 @@ flowchart LR
 | `ingestion/pipeline.py` | Ordered stages + manifest status + observers. |
 | `ingestion/events.py` | Turns GCS/Pub/Sub events into documents; the tenant comes from the object path. |
 | `adapters/gcp_storage.py` | Cloud Storage implementation of BlobStore. |
-| `adapters/gcp_vertex.py` | Gemini (temp 0, seed, JSON schema), image captioning/OCR, batched embeddings. |
+| `adapters/gcp_vertex.py` | Gemini 4 (schema-enforced JSON, seed, thinking level), image captioning/OCR, `gemini-embedding-2` embeddings. |
 | `adapters/gcp_bigquery.py` | Manifest, per-tenant typed tables, catalog, atomic doc swaps, `VECTOR_SEARCH`. |
 | `adapters/memory.py` | SQLite/in-memory implementations + offline fakes for tests and local runs. |
 | `qa/planner.py` | Gemini picks tools and writes SQL from the tenant's table catalog; repairs failed SQL once. |
@@ -107,13 +107,13 @@ Re-uploading the same file is a no-op. Uploading a changed file replaces that do
 - **Numbers come from SQL, not the LLM:** the planner must put every SUM/AVG/COUNT in SQL, which BigQuery executes.
 - **SQL guard:** only one read-only SELECT on the caller's tenant tables, with a forced LIMIT and a bytes-billed cap.
 - **Evidence ids:** every retrieved fact carries its citation (row lookups cite `B6:E6`, aggregates cite the column range plus the SQL).
-- **Structured answer:** Gemini returns JSON claims, each with evidence ids, at temperature 0 with a fixed seed.
+- **Structured answer:** Gemini returns schema-enforced JSON claims, each with evidence ids. Gemini 4 ignores temperature, so repeatability comes from the schema, a fixed seed, a set thinking level, and the deterministic verifier below, not from sampling settings.
 - **Deterministic verifier:** a claim is dropped if it cites an unknown id or contains a number missing from its cited evidence (display rounding and % allowed). One retry with feedback, then only verified sentences are returned.
 - **Honest refusals:** no evidence, or nothing verifiable → `not_found`, never a guess.
 
 ## Scale
 
-On "100 billion users": that's more than the Earth's population (~8 billion). What the design does guarantee is **no shared bottleneck in our code**:
+On "100 billion users": the world population is about 8.3 billion in 2026 (UN World Population Prospects 2024, medium variant), and 10 billion isn't projected until around 2058–2060. So 100 billion is a stress target, not a real user count. What the design does guarantee is **no shared bottleneck in our code**:
 
 - **Stateless services:** API and worker are stateless Cloud Run services that autoscale horizontally (set `--max-instances`, request quota raises per region, and deploy multi-region behind a global load balancer).
 - **Decoupled ingestion:** Pub/Sub absorbs upload spikes, retries with backoff, and dead-letters bad files.
@@ -175,9 +175,30 @@ Example answer:
 adk eval agents/excel_qa evals/excel_qa/golden.test.json --config_file_path evals/excel_qa/test_config.json
 ```
 
-## Cost (rough monthly, us-central1, Gemini 2.5 Flash)
+## Models (Dec 2026)
 
-About $7 at 1k questions, $55–70 at 10k, and $320–350 at 50k. Gemini tokens are the main cost, then BigQuery vector-search scans. Ingestion costs about $3 one-time per ~50 workbooks.
+| Role | Default | Why | Price per 1M tokens (global endpoint) |
+|---|---|---|---|
+| Planner, composer, image captions | `gemini-4-hydrogen` | Fast, low-cost Gemini 4 tier; JSON schema output; vision | $1.50 in / $7.50 out |
+| Harder reasoning (optional) | `gemini-4-neon` | Mid tier between Hydrogen and Carbon | $3 in / $15 out |
+| Embeddings | `gemini-embedding-2` | GA multimodal embeddings, MRL down to 768 dims | $0.20 in |
+
+- Vertex endpoint is `global` (`GOOGLE_CLOUD_LOCATION`), because these models are served on `global`/`us`/`eu`, not single regions. Regional endpoints cost about 10% more.
+- **Gemini 4 API changes:** temperature/top_p are ignored, and `thinking_budget` / `MINIMAL` thinking return 400. The code uses `LLM_THINKING_LEVEL` (default `LOW`) instead. Thinking tokens bill at the output rate, so keep it LOW unless answers need deeper reasoning.
+- **Switching models:** set `LLM_MODEL=gemini-4-neon` (or any newer model). No code change.
+
+## Cost (rough monthly, Gemini 4 Hydrogen)
+
+Assumes about 8k input + 2k output/thinking tokens per question, which is about $0.027 per question.
+
+| | 1k questions | 10k questions | 50k questions |
+|---|---|---|---|
+| Gemini 4 Hydrogen | ~$27 | ~$270 | ~$1,350 |
+| BigQuery (SQL + vector search) | $0 (free tier) | ~$0–15 | ~$60–90 |
+| Cloud Run + storage + build/logging | ~$2 | ~$3 | ~$10 |
+| **Total** | **~$30** | **~$275–290** | **~$1,420–1,450** |
+
+One-time ingestion of about 50 workbooks with 2,000 images costs about $12 (captions + embeddings). Moving to Neon roughly doubles the Gemini line.
 
 ## Known limits
 

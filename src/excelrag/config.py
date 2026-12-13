@@ -18,15 +18,18 @@ class Settings:
 
     backend: str                  # "gcp" for production, "memory" for local/tests
     project_id: str
-    location: str                 # Vertex AI region
+    location: str                 # Vertex AI endpoint: "global" (Gemini 4 + gemini-embedding-2), or "us"/"eu"
     bq_location: str              # BigQuery dataset location
     dataset_prefix: str           # per-tenant dataset = f"{prefix}_{tenant}"
     raw_bucket: str               # GCS bucket where Excel files land
     asset_bucket: str             # GCS bucket for extracted images
     llm_model: str
     vision_model: str
+    llm_thinking_level: str       # Gemini 4: LOW | MEDIUM | HIGH | XHIGH (thinking tokens bill as output)
     embedding_model: str
     embedding_dim: int
+    embed_query_prefix: str       # gemini-embedding-2 uses task instructions in the text, not task_type
+    embed_doc_prefix: str
     llm_seed: int
     top_k: int
     max_sql_rows: int
@@ -47,15 +50,18 @@ def get_settings() -> Settings:
     return Settings(
         backend=_env("EXCELRAG_BACKEND", "gcp"),
         project_id=_env("GOOGLE_CLOUD_PROJECT", "local-project"),
-        location=_env("GOOGLE_CLOUD_LOCATION", "us-central1"),
+        location=_env("GOOGLE_CLOUD_LOCATION", "global"),
         bq_location=_env("BQ_LOCATION", "US"),
         dataset_prefix=_env("BQ_DATASET_PREFIX", "excelrag"),
         raw_bucket=_env("RAW_BUCKET", "excelrag-raw"),
         asset_bucket=_env("ASSET_BUCKET", "excelrag-assets"),
-        llm_model=_env("LLM_MODEL", "gemini-2.5-flash"),
-        vision_model=_env("VISION_MODEL", "gemini-2.5-flash"),
-        embedding_model=_env("EMBEDDING_MODEL", "gemini-embedding-001"),
+        llm_model=_env("LLM_MODEL", "gemini-4-hydrogen"),
+        vision_model=_env("VISION_MODEL", "gemini-4-hydrogen"),
+        llm_thinking_level=_env("LLM_THINKING_LEVEL", "LOW"),
+        embedding_model=_env("EMBEDDING_MODEL", "gemini-embedding-2"),
         embedding_dim=int(_env("EMBEDDING_DIM", "768")),
+        embed_query_prefix=_env("EMBED_QUERY_PREFIX", "task: search result | query: "),
+        embed_doc_prefix=_env("EMBED_DOC_PREFIX", "title: none | text: "),
         llm_seed=int(_env("LLM_SEED", "42")),
         top_k=int(_env("TOP_K", "8")),
         max_sql_rows=int(_env("MAX_SQL_ROWS", "200")),

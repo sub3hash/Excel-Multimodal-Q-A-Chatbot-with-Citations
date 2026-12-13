@@ -20,14 +20,22 @@ def make_client(project_id: str, location: str) -> genai.Client:
 
 
 class GeminiLLM(LLM):
-    """Deterministic Gemini: temperature 0, fixed seed, JSON schema output."""
+    """Gemini 4 with schema-enforced JSON, fixed seed and a set thinking level (Gemini 4 ignores temperature)."""
 
-    def __init__(self, client: genai.Client, model: str, seed: int, max_output_tokens: int = 4096) -> None:
+    def __init__(self, client: genai.Client, model: str, seed: int, thinking_level: str = "LOW",
+                 max_output_tokens: int = 8192) -> None:
         """Set client, model and decoding settings."""
         self._client = client
         self._model = model
         self._seed = seed
-        self._max_tokens = max_output_tokens
+        self._thinking = thinking_level.upper()
+        self._max_tokens = max_output_tokens   # includes thinking tokens
+
+    def _thinking_config(self) -> types.ThinkingConfig | None:
+        """Gemini 3+/4 take thinking_level; MINIMAL and thinking_budget are rejected by Gemini 4."""
+        if not self._thinking or self._thinking == "DEFAULT":
+            return None
+        return types.ThinkingConfig(thinking_level=getattr(types.ThinkingLevel, self._thinking))
 
     @retry()
     def generate_json(self, system: str, prompt: str, schema: dict[str, Any],
@@ -40,11 +48,10 @@ class GeminiLLM(LLM):
             contents=parts,
             config=types.GenerateContentConfig(
                 system_instruction=system,
-                temperature=0.0,
-                top_p=1.0,
                 seed=self._seed,
                 candidate_count=1,
                 max_output_tokens=self._max_tokens,
+                thinking_config=self._thinking_config(),
                 response_mime_type="application/json",
                 response_schema=schema,
             ),
@@ -74,13 +81,20 @@ class GeminiImageDescriber(ImageDescriber):
 
 
 class VertexEmbedder(Embedder):
-    """Gemini embeddings with task types; batches requests and falls back to one-per-call if the model needs it."""
+    """Gemini embeddings; batches requests and falls back to one-per-call if the model needs it.
 
-    def __init__(self, client: genai.Client, model: str, dim: int, max_per_request: int = 100) -> None:
-        """Set client, model, output size and batch size."""
+    gemini-embedding-2 takes task instructions inside the text (prefixes); legacy models use task_type.
+    """
+
+    def __init__(self, client: genai.Client, model: str, dim: int, query_prefix: str = "",
+                 doc_prefix: str = "", max_per_request: int = 100) -> None:
+        """Set client, model, output size, task prefixes and batch size."""
         self._client = client
         self._model = model
         self._dim = dim
+        self._legacy = model.endswith("-001") or model.startswith("text-")
+        self._qprefix = "" if self._legacy else query_prefix
+        self._dprefix = "" if self._legacy else doc_prefix
         self._max = max_per_request
         self._single = False
         self._lock = threading.Lock()
@@ -88,9 +102,9 @@ class VertexEmbedder(Embedder):
     @retry()
     def _call(self, texts: list[str], task: str) -> list[list[float]]:
         """One embed_content request."""
-        resp = self._client.models.embed_content(
-            model=self._model, contents=texts,
-            config=types.EmbedContentConfig(task_type=task, output_dimensionality=self._dim))
+        cfg = types.EmbedContentConfig(output_dimensionality=self._dim,
+                                       task_type=task if self._legacy else None)
+        resp = self._client.models.embed_content(model=self._model, contents=texts, config=cfg)
         return [_normalize(list(e.values or [])) for e in (resp.embeddings or [])]
 
     def _embed(self, texts: list[str], task: str) -> list[list[float]]:
@@ -111,14 +125,14 @@ class VertexEmbedder(Embedder):
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed texts for storage."""
-        return self._embed(texts, "RETRIEVAL_DOCUMENT")
+        return self._embed([self._dprefix + t for t in texts], "RETRIEVAL_DOCUMENT")
 
     def embed_query(self, text: str) -> list[float]:
         """Embed a question."""
-        return self._embed([text], "RETRIEVAL_QUERY")[0]
+        return self._embed([self._qprefix + text], "RETRIEVAL_QUERY")[0]
 
 
 def _normalize(v: list[float]) -> list[float]:
-    """L2-normalize (needed for truncated Gemini embeddings)."""
+    """L2-normalize (needed for truncated MRL embeddings)."""
     n = math.sqrt(sum(x * x for x in v)) or 1.0
     return [x / n for x in v]

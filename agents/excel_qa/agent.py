@@ -20,7 +20,7 @@ def ask_excel_data(question: str, tool_context: ToolContext) -> dict:
 
 root_agent = LlmAgent(
     name="excel_qa",
-    model=os.environ.get("LLM_MODEL", "gemini-2.5-flash"),
+    model=os.environ.get("LLM_MODEL", "gemini-4-hydrogen"),
     description="Answers questions from Excel data with exact cell citations.",
     instruction=(
         "For every user question, call ask_excel_data with the question. "
