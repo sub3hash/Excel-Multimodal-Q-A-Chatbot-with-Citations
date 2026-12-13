@@ -1,0 +1,54 @@
+{
+  "eval_set_id": "excel_qa_golden",
+  "name": "Golden questions on sample_data/retail_demo.xlsx",
+  "eval_cases": [
+    {
+      "eval_id": "numeric_total_revenue",
+      "conversation": [
+        {
+          "invocation_id": "1",
+          "user_content": {"role": "user", "parts": [{"text": "What is the total revenue across all orders?"}]},
+          "final_response": {"role": "model", "parts": [{"text": "Total revenue across all orders is 57825.75. (retail_demo.xlsx › Sales › columns E, rows 3-8)"}]},
+          "intermediate_data": {"tool_uses": [{"name": "ask_excel_data", "args": {"question": "What is the total revenue across all orders?"}}]}
+        }
+      ],
+      "session_input": {"app_name": "excel_qa", "user_id": "eval", "state": {"tenant_id": "demo"}}
+    },
+    {
+      "eval_id": "row_lookup_top_west",
+      "conversation": [
+        {
+          "invocation_id": "1",
+          "user_content": {"role": "user", "parts": [{"text": "Which West order had the highest revenue?"}]},
+          "final_response": {"role": "model", "parts": [{"text": "Trail Runner X, with revenue of 24000. (retail_demo.xlsx › Sales › B6:E6)"}]},
+          "intermediate_data": {"tool_uses": [{"name": "ask_excel_data", "args": {"question": "Which West order had the highest revenue?"}}]}
+        }
+      ],
+      "session_input": {"app_name": "excel_qa", "user_id": "eval", "state": {"tenant_id": "demo"}}
+    },
+    {
+      "eval_id": "text_warranty",
+      "conversation": [
+        {
+          "invocation_id": "1",
+          "user_content": {"role": "user", "parts": [{"text": "What is the warranty on the City Walker and what voids it?"}]},
+          "final_response": {"role": "model", "parts": [{"text": "City Walker has a 6 month warranty; machine washing voids it. (retail_demo.xlsx › Products › D3)"}]},
+          "intermediate_data": {"tool_uses": [{"name": "ask_excel_data", "args": {"question": "What is the warranty on the City Walker and what voids it?"}}]}
+        }
+      ],
+      "session_input": {"app_name": "excel_qa", "user_id": "eval", "state": {"tenant_id": "demo"}}
+    },
+    {
+      "eval_id": "unanswerable_refusal",
+      "conversation": [
+        {
+          "invocation_id": "1",
+          "user_content": {"role": "user", "parts": [{"text": "What was the revenue in Europe in 2019?"}]},
+          "final_response": {"role": "model", "parts": [{"text": "The data does not contain the answer."}]},
+          "intermediate_data": {"tool_uses": [{"name": "ask_excel_data", "args": {"question": "What was the revenue in Europe in 2019?"}}]}
+        }
+      ],
+      "session_input": {"app_name": "excel_qa", "user_id": "eval", "state": {"tenant_id": "demo"}}
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Excel Q&amp;A with citations</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb; --accent:#1a7f5a; --warn:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:14px 20px; background:var(--card); border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 auto 0 0; }
+  input, button { font:inherit; }
+  input[type=text] { padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+  button { padding:8px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { max-width:860px; margin:0 auto; padding:20px; }
+  #log { display:flex; flex-direction:column; gap:14px; }
+  .q { align-self:flex-end; background:var(--accent); color:#fff; padding:10px 14px; border-radius:14px 14px 2px 14px; max-width:80%; }
+  .a { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .status { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  .status.unverified, .status.not_found { color:var(--warn); }
+  sup { color:var(--accent); font-weight:600; cursor:pointer; }
+  .cites { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; font-size:13px; }
+  .cite { padding:6px 0; border-bottom:1px dashed var(--line); }
+  .cite:last-child { border-bottom:0; }
+  .cite code { display:block; white-space:pre-wrap; background:#f3f4f6; padding:6px 8px; border-radius:6px; margin-top:4px; font-size:12px; }
+  .cite img { max-width:220px; display:block; margin-top:6px; border-radius:6px; border:1px solid var(--line); }
+  form.ask { position:sticky; bottom:0; display:flex; gap:8px; padding:14px 0; background:var(--bg); }
+  form.ask input { flex:1; }
+  .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Excel Q&amp;A <span class="muted">· every answer cites file › sheet › cell</span></h1>
+  <label class="muted">Tenant <input id="tenant" type="text" value="demo" size="10"></label>
+  <input id="file" type="file" accept=".xlsx,.xlsm">
+  <button id="upload">Upload</button>
+</header>
+<main>
+  <div id="log"></div>
+  <form class="ask" id="ask">
+    <input id="question" type="text" placeholder="Ask about your spreadsheets…" autocomplete="off">
+    <button id="send">Ask</button>
+  </form>
+  <p class="muted" id="note"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const headers = () => ({ "X-Tenant-Id": $("tenant").value.trim() });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+function add(cls, html) {
+  const div = document.createElement("div");
+  div.className = cls; div.innerHTML = html;
+  $("log").appendChild(div); div.scrollIntoView({ behavior: "smooth" });
+  return div;
+}
+
+async function showImage(container, uri) {
+  try {
+    const res = await fetch("/v1/assets?uri=" + encodeURIComponent(uri), { headers: headers() });
+    if (!res.ok) return;
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(await res.blob());
+    container.appendChild(img);
+  } catch (_) {}
+}
+
+function render(data) {
+  const ids = Object.keys(data.citations);
+  const num = Object.fromEntries(ids.map((id, i) => [id, i + 1]));
+  const body = data.claims.length
+    ? data.claims.map(c => esc(c.text) + c.evidence_ids.map(id => ` <sup title="${esc(data.citations[id]?.label || id)}">[${num[id]}]</sup>`).join("")).join(" ")
+    : esc(data.answer);
+  const div = add("a", `<div class="status ${data.status}">${esc(data.status.replace("_", " "))} · ${data.latency_ms} ms</div><div>${body}</div>`);
+  if (ids.length) {
+    const cites = document.createElement("div");
+    cites.className = "cites";
+    ids.forEach((id) => {
+      const c = data.citations[id];
+      const row = document.createElement("div");
+      row.className = "cite";
+      row.innerHTML = `<b>[${num[id]}]</b> ${esc(c.label)}` + (c.detail ? `<code>${esc(c.detail)}</code>` : "");
+      cites.appendChild(row);
+      if (c.asset_uri) showImage(row, c.asset_uri);
+    });
+    div.appendChild(cites);
+  }
+  if (data.verification_notes?.length) add("muted", esc(data.verification_notes.join(" · ")));
+}
+
+$("ask").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = $("question").value.trim();
+  if (!question) return;
+  $("question").value = ""; $("send").disabled = true;
+  add("q", esc(question));
+  try {
+    const res = await fetch("/v1/chat", { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const data = await res.json();
+    res.ok ? render(data) : add("a", `<span class="status not_found">error</span> ${esc(data.error || res.status)}`);
+  } catch (err) { add("a", esc(err)); }
+  $("send").disabled = false;
+});
+
+$("upload").addEventListener("click", async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  $("upload").disabled = true; $("note").textContent = "Uploading " + f.name + "…";
+  const res = await fetch("/v1/documents", { method: "POST", headers: { ...headers(), "X-File-Name": f.name, "Content-Type": "application/octet-stream" }, body: f });
+  const data = await res.json();
+  $("note").textContent = res.ok ? `${f.name}: ${data.status}` : `Upload failed: ${data.error}`;
+  $("upload").disabled = false;
+});
+</script>
+</body>
+</html>

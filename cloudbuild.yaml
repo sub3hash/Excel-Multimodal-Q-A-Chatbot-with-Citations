@@ -1,0 +1,34 @@
+# CI/CD on Cloud Build: test -> build -> push -> deploy worker + API (same image).
+substitutions:
+  _REGION: us-central1
+  _REPO: excelrag
+steps:
+  - id: test
+    name: python:3.13-slim
+    entrypoint: python
+    args: ["-m", "unittest", "discover", "-s", "tests"]
+
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/excelrag:$SHORT_SHA", "."]
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/excelrag:$SHORT_SHA"]
+
+  - id: deploy-worker
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ["run", "deploy", "excelrag-worker", "--region=${_REGION}",
+           "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/excelrag:$SHORT_SHA",
+           "--update-env-vars=SERVICE=worker"]
+
+  - id: deploy-api
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: ["run", "deploy", "excelrag-api", "--region=${_REGION}",
+           "--image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/excelrag:$SHORT_SHA"]
+images:
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/excelrag:$SHORT_SHA"
+options:
+  logging: CLOUD_LOGGING_ONLY

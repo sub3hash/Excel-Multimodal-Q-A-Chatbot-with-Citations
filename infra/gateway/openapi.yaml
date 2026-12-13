@@ -1,0 +1,39 @@
+# API Gateway config: validates the caller's JWT, then forwards claims (incl. tenant_id) to Cloud Run.
+swagger: "2.0"
+info:
+  title: excelrag-api
+  version: "1.0.0"
+schemes: [https]
+produces: [application/json]
+x-google-backend:
+  address: https://EXCELRAG_API_URL          # replace with the Cloud Run URL of excelrag-api
+  jwt_audience: https://EXCELRAG_API_URL
+securityDefinitions:
+  tenant_jwt:
+    authorizationUrl: ""
+    flow: implicit
+    type: oauth2
+    x-google-issuer: https://securetoken.google.com/YOUR_PROJECT      # e.g. Identity Platform
+    x-google-jwks_uri: https://www.googleapis.com/service_accounts/v1/metadata/x509/securetoken@system.gserviceaccount.com
+    x-google-audiences: YOUR_PROJECT
+security:
+  - tenant_jwt: []
+paths:
+  /v1/chat:
+    post:
+      operationId: chat
+      responses: {"200": {description: Answer with citations}}
+  /v1/documents:
+    post:
+      operationId: upload
+      responses: {"202": {description: Queued for ingestion}}
+  /v1/assets:
+    get:
+      operationId: asset
+      parameters: [{name: uri, in: query, type: string, required: true}]
+      responses: {"200": {description: Image bytes}}
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses: {"200": {description: OK}}

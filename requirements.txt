@@ -1,0 +1,6 @@
+# Only Google-published SDKs. Everything else in the app is the Python standard library.
+google-genai>=1.40,<4
+google-cloud-bigquery>=3.30,<4
+google-cloud-storage>=3.0,<4
+# Optional: only for `adk web` / `adk eval` on agents/excel_qa
+google-adk>=1.18
