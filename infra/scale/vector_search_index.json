@@ -1,0 +1,13 @@
+{
+  "contentsDeltaUri": "",
+  "config": {
+    "dimensions": 768,
+    "approximateNeighborsCount": 50,
+    "distanceMeasureType": "DOT_PRODUCT_DISTANCE",
+    "featureNormType": "NONE",
+    "shardSize": "SHARD_SIZE_MEDIUM",
+    "algorithmConfig": {
+      "treeAhConfig": {"leafNodeEmbeddingCount": 1000, "leafNodesToSearchPercent": 10}
+    }
+  }
+}

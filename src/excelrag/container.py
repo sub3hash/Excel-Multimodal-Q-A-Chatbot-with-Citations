@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 from functools import cached_property
 
-from excelrag.common.cache import TTLCache
+from excelrag.common.cache import TieredCache, TTLCache
 from excelrag.config import Settings, get_settings
+from excelrag.domain.models import Answer
 from excelrag.domain.ports import (
     LLM,
     BlobStore,
+    Cache,
     Embedder,
     ImageDescriber,
     ManifestRepository,
@@ -38,7 +41,7 @@ from excelrag.qa.verifier import CitationVerifier
 
 
 class Container:
-    """Lazily creates singletons; swap backends with EXCELRAG_BACKEND=gcp|memory."""
+    """Lazily creates singletons; swap backends with EXCELRAG_BACKEND=gcp|scale|memory."""
 
     def __init__(self, settings: Settings | None = None) -> None:
         """Use given settings or load from the environment."""
@@ -60,6 +63,12 @@ class Container:
         return make_client(self.s.project_id, self.s.location)
 
     @cached_property
+    def _spanner(self):  # noqa: ANN202
+        """Shared Spanner context (planet-scale backend)."""
+        from excelrag.adapters.gcp_spanner import SpannerContext
+        return SpannerContext(self.s.project_id, self.s.spanner_instance, self.s.spanner_database)
+
+    @cached_property
     def blobs(self) -> BlobStore:
         """Object storage."""
         if self.s.backend == "memory":
@@ -74,6 +83,9 @@ class Container:
         if self.s.backend == "memory":
             from excelrag.adapters.memory import InMemoryManifest
             return InMemoryManifest()
+        if self.s.backend == "scale":
+            from excelrag.adapters.gcp_spanner import SpannerManifest
+            return SpannerManifest(self._spanner)
         from excelrag.adapters.gcp_bigquery import BigQueryManifest
         return BigQueryManifest(self._bq)
 
@@ -83,6 +95,11 @@ class Container:
         if self.s.backend == "memory":
             from excelrag.adapters.memory import SQLiteTableRepository
             return SQLiteTableRepository()
+        if self.s.backend == "scale":
+            from excelrag.adapters.gcp_spanner import SpannerCatalogStore
+            from excelrag.adapters.snapshot import SnapshotTableRepository
+            return SnapshotTableRepository(self.blobs, self.s.snapshot_bucket, SpannerCatalogStore(self._spanner),
+                                           self.s.tenant_db_cache_mb)
         from excelrag.adapters.gcp_bigquery import BigQueryTableRepository
         return BigQueryTableRepository(self._bq)
 
@@ -92,6 +109,12 @@ class Container:
         if self.s.backend == "memory":
             from excelrag.adapters.memory import InMemoryVectorRepository
             return InMemoryVectorRepository()
+        if self.s.backend == "scale":
+            from excelrag.adapters.gcp_spanner import SpannerVectorMetadata
+            from excelrag.adapters.gcp_vector_search import VertexVectorSearchRepository
+            return VertexVectorSearchRepository(self.s.project_id, self.s.vs_location, self.s.vs_index,
+                                                self.s.vs_endpoint, self.s.vs_deployed_index_id,
+                                                SpannerVectorMetadata(self._spanner))
         from excelrag.adapters.gcp_bigquery import BigQueryVectorRepository
         return BigQueryVectorRepository(self._bq)
 
@@ -152,4 +175,14 @@ class Container:
             ImageSearchTool(self.embedder, self.vectors, max(2, s.top_k // 2), min_score),
         ]
         return QAService(self.tables, planner, tools, Composer(self.llm, self.blobs), CitationVerifier(),
-                         TTLCache(s.cache_ttl_seconds, s.cache_max_items), TTLCache(60, 10_000))
+                         self.answer_cache, TTLCache(60, 10_000))
+
+    @cached_property
+    def answer_cache(self) -> Cache:
+        """Per-instance cache; on the planet-scale backend it is backed by a shared Spanner tier."""
+        l1 = TTLCache(self.s.cache_ttl_seconds, self.s.cache_max_items)
+        if self.s.backend != "scale":
+            return l1
+        from excelrag.adapters.gcp_spanner import SpannerCache
+        return TieredCache(l1, SpannerCache(self._spanner, self.s.cache_ttl_seconds),
+                           encode=lambda a: json.dumps(a.to_dict()), decode=lambda raw: Answer.from_dict(json.loads(raw)))

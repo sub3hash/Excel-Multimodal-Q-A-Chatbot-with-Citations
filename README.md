@@ -53,6 +53,10 @@ flowchart LR
 | `adapters/gcp_vertex.py` | Gemini 4 (schema-enforced JSON, seed, thinking level), image captioning/OCR, `gemini-embedding-2` embeddings. |
 | `adapters/gcp_bigquery.py` | Manifest, per-tenant typed tables, catalog, atomic doc swaps, `VECTOR_SEARCH`. |
 | `adapters/memory.py` | SQLite/in-memory implementations + offline fakes for tests and local runs. |
+| `adapters/sqlite_tables.py` | Builds per-document SQLite snapshots and merges them into one tenant DB. |
+| `adapters/snapshot.py` | Planet-scale table repo: GCS snapshots, in-process SQL, LRU of hot tenants, query time budget. |
+| `adapters/gcp_spanner.py` | Spanner control plane: manifest, catalog + snapshot pointers, search metadata, shared answer cache. |
+| `adapters/gcp_vector_search.py` | Vertex AI Vector Search with tenant restricts; content fetched from Spanner by id. |
 | `qa/planner.py` | Gemini picks tools and writes SQL from the tenant's table catalog; repairs failed SQL once. |
 | `qa/sql_guard.py` | Allows only one read-only SELECT on this tenant's tables, always with a LIMIT. |
 | `qa/tools.py` | SQL, text-search and image-search tools that return evidence with exact cell citations. |
@@ -61,7 +65,7 @@ flowchart LR
 | `qa/service.py` | Facade: plan → tools in parallel → compose → verify (1 retry) → cached cited answer. |
 | `qa/prompts.py` | Versioned prompts and JSON schemas. |
 | `web/http.py` | Tiny threaded HTTP framework on `http.server` (routing, JSON, limits, request ids). |
-| `web/auth.py` | Tenant from API key, API Gateway JWT claims, or a dev header. |
+| `web/auth.py` | Tenant from a verified JWT, API Gateway claims, an API key, or a dev header; rejects wrong-cell traffic. |
 | `web/api.py` | Public API: `/v1/chat`, `/v1/documents`, `/v1/assets`, `/healthz`, chat UI. |
 | `web/worker.py` | Pub/Sub push target: ack on success/permanent error, 5xx on transient error so it retries. |
 | `web/static/index.html` | Chat UI with numbered citations, SQL shown, cited images inline. |
@@ -70,10 +74,12 @@ flowchart LR
 | `infra/setup.sh` | One-shot gcloud provisioning: APIs, buckets, IAM, BigQuery, Cloud Run, Pub/Sub + DLQ. |
 | `infra/gateway/openapi.yaml` | API Gateway config that validates JWTs and forwards tenant claims. |
 | `infra/bigquery_vector_indexes.sql` | Optional IVF vector indexes for large tenants. |
+| `infra/scale/setup_cell.sh` | Provisions one planet-scale cell: Spanner (autoscaling), Vector Search, worker, multi-region API, global LB, Cloud Armor. |
+| `infra/scale/vector_search_index.json` | Vector Search index config (768-d, dot product, streaming updates). |
 | `cloudbuild.yaml` | CI/CD: tests → build → push → deploy worker and API. |
 | `Dockerfile` | One non-root image; `SERVICE=api` or `SERVICE=worker`. |
 | `scripts/make_sample_workbook.py` | Generates a demo workbook (numbers, dates, long text, merged title, images) with stdlib. |
-| `tests/` | `unittest` suite: reader, layout, pipeline, SQL guard, verifier, Q&A flow, API, auth, events. |
+| `tests/` | `unittest` suite: reader, layout, pipeline, SQL guard, verifier, Q&A flow, API, auth, events, snapshots, caches. |
 
 ## Design patterns (one line each)
 
@@ -89,11 +95,15 @@ flowchart LR
 | Facade | `qa/service.py` | One `ask()` call hides plan/retrieve/compose/verify. |
 | Decorator | `@retry` | Cross-cutting retry policy. |
 | Singleton (cached) | `get_settings()`, clients | One client per process, thread-safe. |
+| Cell-based architecture | `infra/scale/`, `CELL_ID` | Independent stacks; capacity and failures scale per cell. |
+| Immutable snapshot + pointer swap | `snapshot.py`, `SpannerCatalogStore` | Atomic, lock-free updates for readers. |
+| Two-tier cache | `TieredCache` | Local speed with a shared hit rate; L2 outages are harmless. |
+| Single-flight loading | `SnapshotTableRepository._tenant_db` | One load per tenant per instance, no stampede. |
 
 ## Data pipeline (one line per stage)
 
 1. **Validate**: accept only `.xlsx`/`.xlsm`.
-2. **Idempotency**: id = hash(tenant + file bytes); already READY → skip; else mark PROCESSING.
+2. **Idempotency**: doc id = hash(tenant + file path); same bytes already READY → skip; else mark PROCESSING.
 3. **Parse**: stream sheets with `zipfile` + `iterparse`; dates become ISO strings; formulas use cached values.
 4. **Extract**: tables with typed columns + `_row`, text chunks per row and long cell, images with anchor cell + row context.
 5. **Enrich**: images uploaded to GCS and captioned/OCR'd by Gemini; all text embedded in parallel batches.
@@ -111,22 +121,60 @@ Re-uploading the same file is a no-op. Uploading a changed file replaces that do
 - **Deterministic verifier:** a claim is dropped if it cites an unknown id or contains a number missing from its cited evidence (display rounding and % allowed). One retry with feedback, then only verified sentences are returned.
 - **Honest refusals:** no evidence, or nothing verifiable → `not_found`, never a guess.
 
-## Scale
+## Scale: three backends, one codebase
 
-On "100 billion users": the world population is about 8.3 billion in 2026 (UN World Population Prospects 2024, medium variant), and 10 billion isn't projected until around 2058–2060. So 100 billion is a stress target, not a real user count. What the design does guarantee is **no shared bottleneck in our code**:
+Pick with `EXCELRAG_BACKEND`. Business logic is identical; only the adapters change.
 
-- **Stateless services:** API and worker are stateless Cloud Run services that autoscale horizontally (set `--max-instances`, request quota raises per region, and deploy multi-region behind a global load balancer).
-- **Decoupled ingestion:** Pub/Sub absorbs upload spikes, retries with backoff, and dead-letters bad files.
-- **Tenant isolation:** per-tenant BigQuery datasets for sheet tables; shared tables clustered by `tenant_id`; tenant comes from a verified JWT, never from the request body.
-- **Bounded costs:** every query has `maximum_bytes_billed`; answers and catalogs are cached; vector indexes keep search sub-linear for large tenants.
-- **Real limits are external:** Vertex AI Gemini QPM/TPM quotas, BigQuery concurrent query slots, and money. Raise quotas, use Provisioned Throughput for Gemini, and BigQuery reservations at high volume.
-- **Known next steps at very high volume:** move the manifest to Firestore/Spanner for faster status checks; add a shared cache (Memorystore) across instances; serve hot tenants' vectors from Vertex AI Vector Search.
+| Backend | Data plane for SQL | Vectors | Control plane | Use it for |
+|---|---|---|---|---|
+| `memory` | SQLite in process | in-memory | in-memory | tests, laptop demo |
+| `gcp` | BigQuery (per-tenant datasets) | BigQuery `VECTOR_SEARCH` | BigQuery | up to roughly thousands of questions/min; simplest to run |
+| `scale` | **SQLite snapshots in every API instance** | **Vertex AI Vector Search** | **Spanner** | very large scale (target: 100 billion users) |
+
+### Planet-scale design (`EXCELRAG_BACKEND=scale`)
+
+```mermaid
+flowchart LR
+  C[Client<br/>JWT: tenant_id + cell] --> DNS[cell-N.api.example.com]
+  DNS --> LB[Global HTTPS LB<br/>+ Cloud Armor rate limit]
+  LB --> R1[API us-central1] & R2[API europe-west1] & R3[API asia-south1]
+  R1 --> L1[(L1 answer cache<br/>+ hot tenant SQLite DBs<br/>in memory)]
+  R1 --> SP[(Spanner<br/>catalog · snapshot pointers ·<br/>shared answer cache · manifest)]
+  R1 --> VS[(Vector Search<br/>tenant restricts)]
+  R1 --> G[Gemini 4]
+  W[Ingestion worker] --> GCS[(GCS<br/>immutable SQLite snapshots)]
+  W --> SP
+  W --> VS
+  GCS -. loaded on first use .-> R1
+```
+
+- **No central SQL database in the query path.** One client's Excel data is small (KB–MB). Ingestion writes each document's tables as an immutable SQLite file to GCS. Each API instance loads a client's files once into an in-memory SQLite database (stdlib) and runs queries locally in milliseconds. Read capacity grows linearly with instances.
+- **Atomic updates.** A new snapshot is uploaded first, then the Spanner pointer flips in one transaction. Instances notice the new version within about 15 s and reload; queries never see half a file.
+- **Spanner is the control plane only:** catalog, snapshot pointers, manifest, search metadata and the shared answer cache. It handles point reads with single-digit-ms latency and autoscales (managed autoscaler, 1k → 100k processing units).
+- **Vector Search** gives ANN search with a `tenant_id` restrict on every datapoint and every query. Spanner returns the text by id.
+- **Two-tier answer cache.** L1 is in-process. L2 is Spanner, shared by all instances and regions, with expired rows removed automatically by a TTL policy. Repeated questions skip Gemini entirely, and that's where most of the cost saving comes from at this scale.
+- **Cells.** Each cell (`infra/scale/setup_cell.sh`) is a fully independent stack: Spanner, Vector Search, buckets, worker, and API in several regions behind one global load balancer. Each client is assigned to one cell, and the `cell` claim in their JWT names it; an API that receives another cell's tenant returns `421`. Adding cells adds capacity linearly, and a failure stays inside one cell.
+- **Protection.** Cloud Armor throttles each caller, and every SQL query has a time budget (runaway queries are stopped). Uploads are queued in Pub/Sub with retries and a dead-letter queue. Instances use single-flight loading, so one slow load doesn't stampede GCS.
+
+### Capacity math for 100 billion users (1 question/user/day)
+
+| | Value |
+|---|---|
+| Average load | ~1.2M questions/s (peak ~3–4M/s) |
+| API instances (80 concurrent, ~3 s per question) | ~45k average, ~150k at peak, across cells and regions |
+| Cells needed (~10k questions/s each) | ~120 average, ~400 at peak |
+| SQL | in-process, so it adds no shared load |
+| Spanner per cell | ~3 point reads per question → ~30k reads/s per cell; well within an autoscaled instance |
+| Gemini | the real limit. Every cache hit saves 3 calls; the rest need Provisioned Throughput and quota raises |
+| Gemini cost with no cache | ~$80B/month at $0.027/question. A 90% cache hit rate brings it to ~$8B |
+
+**Honest limits:** Gemini capacity and cost dominate at this scale, and no code change removes them. Next levers: a "fast path" that answers simple lookups with SQL templates without calling the planner; semantic (near-duplicate) caching; smaller models for planning.
 
 ## Run locally (no cloud)
 
 ```bash
 python3 scripts/make_sample_workbook.py
-python3 -m unittest discover -s tests          # 24 tests, offline
+python3 -m unittest discover -s tests          # 34 tests, offline
 ```
 
 Local server (in-memory storage, real Gemini for Q&A; needs `gcloud auth application-default login`):
@@ -147,6 +195,13 @@ PYTHONPATH=src GOOGLE_CLOUD_PROJECT=<your-project> python3 -m excelrag.cli ask "
 ```
 
 Then deploy API Gateway with `infra/gateway/openapi.yaml`, and connect `cloudbuild.yaml` to the repo for CI/CD.
+
+Planet-scale cell (after the steps above have built the image and service accounts):
+
+```bash
+PROJECT_ID=<p> CELL_ID=cell-0 DOMAIN=cell-0.api.example.com JWT_AUDIENCE=<identity-platform-project> \
+  bash infra/scale/setup_cell.sh
+```
 
 ## API
 

@@ -15,8 +15,11 @@ _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def cmd_bootstrap(c: Container, _: argparse.Namespace) -> None:
-    """Create the core BigQuery dataset and tables."""
-    c._bq.bootstrap()   # noqa: SLF001 - operator command
+    """Create the BigQuery core tables, or the Spanner schema on the planet-scale backend."""
+    if c.s.backend == "scale":
+        c._spanner.bootstrap()   # noqa: SLF001 - operator command
+    else:
+        c._bq.bootstrap()   # noqa: SLF001
     print("bootstrap done")
 
 

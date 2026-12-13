@@ -65,7 +65,7 @@ class ManifestRepository(ABC):
 
     @abstractmethod
     def get_status(self, doc: DocumentRef) -> DocStatus | None:
-        """Current status of a document, or None if never seen."""
+        """Status of this exact version (same content_hash) of the document, or None."""
 
     @abstractmethod
     def set_status(self, doc: DocumentRef, status: DocStatus, detail: str = "",
@@ -98,6 +98,22 @@ class TableRepository(ABC):
     def namespace_marker(self) -> str:
         """Substring present in every stored table name; any leftover after removing allowed names = cross-tenant attempt."""
         return "__"
+
+
+class CatalogStore(ABC):
+    """Low-latency store for table catalogs and per-document SQLite snapshot pointers (planet-scale backend)."""
+
+    @abstractmethod
+    def put_document(self, doc: DocumentRef, entries: list[CatalogEntry], snapshot_uri: str) -> None:
+        """Atomically replace a document's catalog rows and snapshot pointer."""
+
+    @abstractmethod
+    def list_entries(self, tenant_id: str) -> list[CatalogEntry]:
+        """All catalog entries of a tenant."""
+
+    @abstractmethod
+    def snapshots(self, tenant_id: str) -> dict[str, str]:
+        """doc_id -> snapshot URI for a tenant."""
 
 
 class VectorRepository(ABC):

@@ -65,7 +65,7 @@ class TableExtractor(Extractor):
             tenant_id=result.doc.tenant_id, doc_id=result.doc.doc_id, file_name=result.doc.file_name,
             sheet=sheet.name, table_name=name, columns=cols, row_count=len(rows),
             header_row=layout.header_row, sample_rows=rows[: self._samples],
-            first_row=rows[0]["_row"], last_row=rows[-1]["_row"],
+            first_row=rows[0]["_row"], last_row=rows[-1]["_row"], doc_version=result.doc.content_hash,
         ))
 
 

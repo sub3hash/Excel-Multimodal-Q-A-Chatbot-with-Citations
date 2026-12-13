@@ -56,7 +56,7 @@ class BigQueryContext:
         """CREATE TABLE IF NOT EXISTS `{core}.catalog` (
              tenant_id STRING NOT NULL, doc_id STRING NOT NULL, file_name STRING, sheet STRING,
              table_name STRING, columns STRING, row_count INT64, header_row INT64, sample_rows STRING,
-             first_row INT64, last_row INT64, updated_at TIMESTAMP)
+             first_row INT64, last_row INT64, doc_version STRING, updated_at TIMESTAMP)
            CLUSTER BY tenant_id, doc_id""",
         """CREATE TABLE IF NOT EXISTS `{core}.chunks` (
              tenant_id STRING NOT NULL, doc_id STRING NOT NULL, chunk_id STRING NOT NULL, file_name STRING,
@@ -157,11 +157,13 @@ class BigQueryManifest(ManifestRepository):
     def get_status(self, doc: DocumentRef) -> DocStatus | None:
         """Latest status of a document."""
         rows = list(self._ctx.query(
-            f"SELECT status FROM `{self._ctx.core}.manifest` WHERE tenant_id=@t AND doc_id=@d "
+            f"SELECT status, content_hash FROM `{self._ctx.core}.manifest` WHERE tenant_id=@t AND doc_id=@d "
             "ORDER BY updated_at DESC LIMIT 1",
             [bigquery.ScalarQueryParameter("t", "STRING", doc.tenant_id),
              bigquery.ScalarQueryParameter("d", "STRING", doc.doc_id)]))
-        return DocStatus(rows[0]["status"]) if rows else None
+        if not rows or rows[0]["content_hash"] != doc.content_hash:
+            return None
+        return DocStatus(rows[0]["status"])
 
     def set_status(self, doc: DocumentRef, status: DocStatus, detail: str = "",
                    metrics: dict[str, Any] | None = None) -> None:
@@ -181,7 +183,8 @@ class BigQueryTableRepository(TableRepository):
     _CATALOG_SCHEMA = [bigquery.SchemaField(n, t) for n, t in [
         ("tenant_id", "STRING"), ("doc_id", "STRING"), ("file_name", "STRING"), ("sheet", "STRING"),
         ("table_name", "STRING"), ("columns", "STRING"), ("row_count", "INT64"), ("header_row", "INT64"),
-        ("sample_rows", "STRING"), ("first_row", "INT64"), ("last_row", "INT64"), ("updated_at", "TIMESTAMP")]]
+        ("sample_rows", "STRING"), ("first_row", "INT64"), ("last_row", "INT64"), ("doc_version", "STRING"),
+        ("updated_at", "TIMESTAMP")]]
 
     def __init__(self, ctx: BigQueryContext) -> None:
         """Use the shared context."""
@@ -209,7 +212,7 @@ class BigQueryTableRepository(TableRepository):
                  "table_name": e.table_name, "columns": json.dumps([c.__dict__ for c in e.columns]),
                  "row_count": e.row_count, "header_row": e.header_row,
                  "sample_rows": json.dumps(e.sample_rows, default=str), "first_row": e.first_row,
-                 "last_row": e.last_row, "updated_at": _now()} for e in catalog]
+                 "last_row": e.last_row, "doc_version": e.doc_version, "updated_at": _now()} for e in catalog]
         self._ctx.replace_rows(f"{self._ctx.core}.catalog", doc.tenant_id, doc.doc_id, rows, self._CATALOG_SCHEMA)
         for stale in old - {t.table_name for t in tables}:
             self._ctx.client.delete_table(f"{dataset}.{stale}", not_found_ok=True)
@@ -227,7 +230,7 @@ class BigQueryTableRepository(TableRepository):
                 tenant_id=r["tenant_id"], doc_id=r["doc_id"], file_name=r["file_name"], sheet=r["sheet"],
                 table_name=r["table_name"], columns=[Column(**c) for c in json.loads(r["columns"])],
                 row_count=r["row_count"], header_row=r["header_row"], sample_rows=json.loads(r["sample_rows"]),
-                first_row=r["first_row"] or 0, last_row=r["last_row"] or 0))
+                first_row=r["first_row"] or 0, last_row=r["last_row"] or 0, doc_version=r["doc_version"] or ""))
         return out
 
     def list_catalog(self, tenant_id: str) -> list[CatalogEntry]:

@@ -50,6 +50,24 @@ class AuthTests(unittest.TestCase):
         info = base64.urlsafe_b64encode(json.dumps({"tenant_id": "acme"}).encode()).decode().rstrip("=")
         self.assertEqual(TenantResolver("gateway").resolve(req("GET", "/", {"X-Apigateway-Api-Userinfo": info})), "acme")
 
+    def test_wrong_cell_is_rejected(self) -> None:
+        """A tenant routed to another cell gets 421 so the client retries on its own cell."""
+        info = base64.urlsafe_b64encode(json.dumps({"tenant_id": "acme", "cell": "cell-7"}).encode()).decode()
+        with self.assertRaises(HttpError) as ctx:
+            TenantResolver("gateway", cell_id="cell-0").resolve(req("GET", "/", {"X-Apigateway-Api-Userinfo": info}))
+        self.assertEqual(ctx.exception.status, 421)
+
+    def test_jwt_mode_requires_valid_token(self) -> None:
+        """A garbage bearer token is refused (signature checked by google-auth)."""
+        try:
+            import google.auth  # noqa: F401
+        except ImportError:
+            self.skipTest("google-auth not installed")
+        auth = TenantResolver("jwt")
+        auth._certs.get = lambda: {}  # noqa: SLF001 - no network in tests
+        with self.assertRaises(HttpError):
+            auth.resolve(req("GET", "/", {"Authorization": "Bearer not.a.jwt"}))
+
 
 class ApiTests(unittest.TestCase):
     """API routes on the in-memory backend."""

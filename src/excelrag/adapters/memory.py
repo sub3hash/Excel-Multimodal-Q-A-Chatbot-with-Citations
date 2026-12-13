@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from typing import Any
 
+from excelrag.adapters.sqlite_tables import create_tables
 from excelrag.common.vectors import cosine
 from excelrag.domain.models import (
     CatalogEntry,
@@ -22,6 +23,7 @@ from excelrag.domain.models import (
 from excelrag.domain.ports import (
     LLM,
     BlobStore,
+    CatalogStore,
     Embedder,
     ImageDescriber,
     ManifestRepository,
@@ -60,14 +62,14 @@ class InMemoryManifest(ManifestRepository):
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
 
     def get_status(self, doc: DocumentRef) -> DocStatus | None:
-        """Return the stored status, if any."""
+        """Return the stored status if it is for the same file version."""
         row = self.rows.get((doc.tenant_id, doc.doc_id))
-        return row["status"] if row else None
+        return row["status"] if row and row["hash"] == doc.content_hash else None
 
     def set_status(self, doc: DocumentRef, status: DocStatus, detail: str = "",
                    metrics: dict[str, Any] | None = None) -> None:
         """Store a status."""
-        self.rows[(doc.tenant_id, doc.doc_id)] = {"status": status, "detail": detail,
+        self.rows[(doc.tenant_id, doc.doc_id)] = {"status": status, "detail": detail, "hash": doc.content_hash,
                                                   "metrics": metrics or {}, "file": doc.file_name}
 
 
@@ -91,22 +93,10 @@ class SQLiteTableRepository(TableRepository):
     def replace_document(self, doc: DocumentRef, tables: list[SheetTable],
                          catalog: list[CatalogEntry]) -> None:
         """Drop the document's old tables and create the new ones."""
-        _sqlite_types = {"FLOAT64": "REAL", "BOOL": "INTEGER", "STRING": "TEXT"}
         with self._lock:
             for old in self._tables.get(doc.tenant_id, {}).get(doc.doc_id, []):
                 self._conn.execute(f'DROP TABLE IF EXISTS "{old}"')
-            names = []
-            for t in tables:
-                name = self.qualified_name(doc.tenant_id, t.table_name)
-                cols = ", ".join([f'"{c.name}" {_sqlite_types[c.dtype]}' for c in t.columns] + ['"_row" INTEGER'])
-                self._conn.execute(f'CREATE TABLE "{name}" ({cols})')
-                keys = [c.name for c in t.columns] + ["_row"]
-                marks = ", ".join("?" for _ in keys)
-                quoted = ", ".join(f'"{k}"' for k in keys)
-                self._conn.executemany(f'INSERT INTO "{name}" ({quoted}) VALUES ({marks})',
-                                       [[r.get(k) for k in keys] for r in t.rows])
-                names.append(name)
-            self._conn.commit()
+            names = create_tables(self._conn, tables, lambda n: self.qualified_name(doc.tenant_id, n))
             self._tables.setdefault(doc.tenant_id, {})[doc.doc_id] = names
             self._catalog.setdefault(doc.tenant_id, {})[doc.doc_id] = catalog
 
@@ -196,3 +186,25 @@ class ScriptedLLM(LLM):
 def _safe(text: str) -> str:
     """Make a string safe for identifiers."""
     return re.sub(r"[^a-zA-Z0-9_]", "_", text)
+
+
+class InMemoryCatalogStore(CatalogStore):
+    """Dict-backed catalog + snapshot pointers (tests/local for the planet-scale backend)."""
+
+    def __init__(self) -> None:
+        """Create empty maps."""
+        self._entries: dict[str, dict[str, list[CatalogEntry]]] = {}
+        self._snaps: dict[str, dict[str, str]] = {}
+
+    def put_document(self, doc: DocumentRef, entries: list[CatalogEntry], snapshot_uri: str) -> None:
+        """Replace one document's entries and pointer."""
+        self._entries.setdefault(doc.tenant_id, {})[doc.doc_id] = entries
+        self._snaps.setdefault(doc.tenant_id, {})[doc.doc_id] = snapshot_uri
+
+    def list_entries(self, tenant_id: str) -> list[CatalogEntry]:
+        """All entries of a tenant."""
+        return [e for es in self._entries.get(tenant_id, {}).values() for e in es]
+
+    def snapshots(self, tenant_id: str) -> dict[str, str]:
+        """doc_id -> snapshot URI."""
+        return dict(self._snaps.get(tenant_id, {}))

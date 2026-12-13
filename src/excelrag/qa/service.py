@@ -46,7 +46,7 @@ class QAService:
     @staticmethod
     def _cache_key(tenant_id: str, question: str, catalog: list[CatalogEntry]) -> str:
         """Key changes when the question or the tenant's data changes."""
-        version = ",".join(sorted({e.doc_id for e in catalog}))
+        version = ",".join(sorted({f"{e.doc_id}:{e.doc_version}" for e in catalog}))
         raw = f"{tenant_id}|{' '.join(question.lower().split())}|{version}"
         return hashlib.sha256(raw.encode()).hexdigest()
 

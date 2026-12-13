@@ -16,7 +16,7 @@ def _env(name: str, default: str) -> str:
 class Settings:
     """All runtime configuration in one place (12-factor style)."""
 
-    backend: str                  # "gcp" for production, "memory" for local/tests
+    backend: str                  # "gcp" (BigQuery), "scale" (Spanner + Vector Search + SQLite snapshots), "memory"
     project_id: str
     location: str                 # Vertex AI endpoint: "global" (Gemini 4 + gemini-embedding-2), or "us"/"eu"
     bq_location: str              # BigQuery dataset location
@@ -42,6 +42,16 @@ class Settings:
     cache_ttl_seconds: int
     cache_max_items: int
     max_file_mb: int
+    # ---- planet-scale backend ----
+    spanner_instance: str
+    spanner_database: str
+    snapshot_bucket: str          # per-document SQLite snapshots
+    tenant_db_cache_mb: int       # memory budget for hot tenant DBs per instance
+    vs_location: str              # Vector Search is regional
+    vs_index: str                 # projects/.../indexes/...
+    vs_endpoint: str              # projects/.../indexEndpoints/...
+    vs_deployed_index_id: str
+    cell_id: str                  # which cell (independent stack) this instance belongs to
 
 
 @lru_cache(maxsize=1)
@@ -74,4 +84,13 @@ def get_settings() -> Settings:
         cache_ttl_seconds=int(_env("CACHE_TTL_SECONDS", "600")),
         cache_max_items=int(_env("CACHE_MAX_ITEMS", "5000")),
         max_file_mb=int(_env("MAX_FILE_MB", "200")),
+        spanner_instance=_env("SPANNER_INSTANCE", "excelrag"),
+        spanner_database=_env("SPANNER_DATABASE", "excelrag"),
+        snapshot_bucket=_env("SNAPSHOT_BUCKET", _env("ASSET_BUCKET", "excelrag-assets")),
+        tenant_db_cache_mb=int(_env("TENANT_DB_CACHE_MB", "1024")),
+        vs_location=_env("VECTOR_SEARCH_LOCATION", "us-central1"),
+        vs_index=_env("VECTOR_SEARCH_INDEX", ""),
+        vs_endpoint=_env("VECTOR_SEARCH_ENDPOINT", ""),
+        vs_deployed_index_id=_env("VECTOR_SEARCH_DEPLOYED_INDEX_ID", "excelrag_deployed"),
+        cell_id=_env("CELL_ID", "cell-0"),
     )

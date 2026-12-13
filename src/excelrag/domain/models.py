@@ -113,9 +113,14 @@ class DocumentRef:
     content_hash: str
 
     @property
+    def object_path(self) -> str:
+        """Path of the file inside its bucket (scheme and bucket removed)."""
+        return self.source_uri.split("/", 3)[-1]
+
+    @property
     def doc_id(self) -> str:
-        """Content-addressed document id (same bytes -> same id)."""
-        return stable_id(self.tenant_id, self.content_hash)
+        """Stable id per tenant + file path, so a re-uploaded (changed) file replaces its old version."""
+        return stable_id(self.tenant_id, self.object_path)
 
 
 @dataclass
@@ -193,6 +198,7 @@ class CatalogEntry:
     sample_rows: list[dict[str, Any]]
     first_row: int = 0
     last_row: int = 0
+    doc_version: str = ""         # content hash of the file version these tables came from
 
     def column_letters(self, sql: str) -> list[str]:
         """Excel letters of the columns a SQL query mentions."""
@@ -292,3 +298,14 @@ class Answer:
             "verification_notes": self.verification_notes,
             "latency_ms": self.latency_ms,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Answer:
+        """Rebuild an Answer from to_dict() output (used by the shared cache)."""
+        return cls(
+            question=d["question"], status=AnswerStatus(d["status"]), answer=d["answer"],
+            claims=[Claim(c["text"], list(c["evidence_ids"])) for c in d["claims"]],
+            citations={k: Citation(v["file"], v["sheet"], v["ref"], v.get("detail", ""), v.get("asset_uri", ""))
+                       for k, v in d["citations"].items()},
+            verification_notes=list(d.get("verification_notes", [])), latency_ms=int(d.get("latency_ms", 0)),
+        )

@@ -2,5 +2,9 @@
 google-genai>=1.55,<4   # thinking_level support for Gemini 3+/4
 google-cloud-bigquery>=3.30,<4
 google-cloud-storage>=3.0,<4
+google-auth>=2.30               # JWT verification (AUTH_MODE=jwt); already pulled in by the SDKs above
+# Planet-scale backend (EXCELRAG_BACKEND=scale)
+google-cloud-spanner>=3.50,<4
+google-cloud-aiplatform>=1.90   # Vertex AI Vector Search
 # Optional: only for `adk web` / `adk eval` on agents/excel_qa
 google-adk>=1.18
